@@ -3,7 +3,6 @@ name: Windows release
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -15,6 +14,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -34,9 +35,6 @@ jobs:
           $version = (dotnet msbuild .\FFXIInventoryViewer.App\FFXIInventoryViewer.App.csproj -getProperty:VersionPrefix).Trim()
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
             throw "Project VersionPrefix '$version' must use MAJOR.MINOR.PATCH format."
-          }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
-            throw "Release tag '$env:GITHUB_REF_NAME' must match the app project VersionPrefix: v$version."
           }
           "value=$version" >> $env:GITHUB_OUTPUT
 
@@ -96,12 +94,29 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: windows-latest
+    concurrency:
+      group: versioned-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Point the version tag at this commit
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $tag = "v$env:APP_VERSION"
+          git tag --force $tag $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push --force origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -111,5 +126,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          overwrite_files: true
           files: release-assets/FFXIInventoryViewer-*
