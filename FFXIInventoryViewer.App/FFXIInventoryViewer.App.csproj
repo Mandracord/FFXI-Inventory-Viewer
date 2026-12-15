@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <VersionPrefix>0.1.0</VersionPrefix>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <UseWinUI>true</UseWinUI>
     <Nullable>enable</Nullable>
@@ -12,11 +13,22 @@
     <Product>FFXI Inventory Viewer</Product>
     <Description>Local inventory viewer for Final Fantasy XI</Description>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(WindowsPackageType)' == 'MSIX'">
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <AppxPackage>true</AppxPackage>
+    <PublishProfile>Properties\PublishProfiles\win10-$(Platform).pubxml</PublishProfile>
+    <GenerateAppxPackageOnBuild>true</GenerateAppxPackageOnBuild>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\FFXIInventoryViewer.Core\FFXIInventoryViewer.Core.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <Content Include="..\Assets\*.png" Link="Assets\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(WindowsPackageType)' == 'MSIX'">
+    <None Remove="Package.appxmanifest" />
+    <AppxManifest Include="Package.appxmanifest" />
+    <Content Include="Assets\StoreLogo.png;Assets\Square44x44Logo.png;Assets\Square150x150Logo.png" />
   </ItemGroup>
 </Project>
 
