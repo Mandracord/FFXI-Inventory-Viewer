@@ -4,7 +4,7 @@ namespace FFXIInventoryViewer.Core;
 
 public static class CsvExporter
 {
-    public static readonly string[] Fields = ["Character", "Name", "Attributes", "Description", "Type/slot", "Races", "Level", "Jobs", "Remarks"];
+    public static readonly string[] Fields = ["Character", "Container", "Name", "Count", "Attributes", "Description", "Type/slot", "Races", "Level", "Jobs", "Remarks"];
 
     public static string BuildBgWikiUrl(string displayName)
     {
@@ -14,7 +14,8 @@ public static class CsvExporter
 
     public static async Task ExportAsync(string destination, IEnumerable<string> selectedFields,
         IEnumerable<(CharacterInfo Character, IEnumerable<InventoryItem> Items)> byCharacter,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? containerLabels = null)
     {
         var selected = selectedFields.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var columns = Fields.Where(x => selected.Contains(x)).ToList();
@@ -28,7 +29,10 @@ public static class CsvExporter
             string Value(string field) => field switch
             {
                 "Character" => character.DisplayName,
+                "Container" => item.Occurrences.FirstOrDefault() is { } occurrence
+                    ? containerLabels?.GetValueOrDefault(occurrence.ContainerFile) ?? occurrence.ContainerFile : "",
                 "Name" => item.Metadata.Name,
+                "Count" => item.Count.ToString(),
                 "Attributes" => item.Metadata.Attributes,
                 "Description" => item.Metadata.Description,
                 "Type/slot" => item.Metadata.Type,

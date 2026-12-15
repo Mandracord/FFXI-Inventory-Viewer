@@ -26,6 +26,8 @@ public sealed partial class MainWindow : Window
     private bool _updatingContainerList;
     private IReadOnlyList<InventoryOccurrence> _activeOccurrences = [];
     private IReadOnlyList<InventoryItem> _activeItems = [];
+    private IReadOnlyList<InventoryItem> _searchItems = [];
+    private readonly Dictionary<string, IReadOnlyList<InventoryOccurrence>> _characterOccurrences = [];
     private bool _initializing = true;
     private bool _japanese;
     private static readonly IReadOnlyDictionary<string, string> JapaneseUi = new Dictionary<string, string>
@@ -35,7 +37,7 @@ public sealed partial class MainWindow : Window
         ["Open Vana Portal AH"] = "Vana Portal の競売を開く", ["Open on Vana Portal AH"] = "Vana Portal の競売を開く",
         ["Inventory browser"] = "インベントリブラウザー", ["CHARACTERS"] = "キャラクター", ["Find a character"] = "キャラクターを検索",
         ["Inventory"] = "インベントリ", ["Select a character to browse their items"] = "キャラクターを選択してアイテムを表示",
-        ["Export CSV"] = "CSV にエクスポート", ["Search this inventory"] = "このインベントリを検索",
+        ["Export CSV"] = "CSV にエクスポート", ["Search all containers"] = "すべての保管場所を検索",
         ["Settings"] = "設定", ["App language"] = "アプリの言語", ["English"] = "英語", ["Japanese"] = "日本語", ["Theme"] = "テーマ",
         ["System"] = "システム", ["Light"] = "ライト", ["Dark"] = "ダーク",
         ["Rename character"] = "キャラクター名を変更", ["Character name"] = "キャラクター名", ["Save"] = "保存", ["Cancel"] = "キャンセル",
@@ -145,7 +147,6 @@ public sealed partial class MainWindow : Window
         _characters = GameInstallLocator.FindCharacters(path, _config);
         _visibleCharacters = _characters;
         CharacterList.ItemsSource = _visibleCharacters;
-        CharacterCountText.Text = _characters.Count.ToString();
         SetupPanel.Visibility = _characters.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         InventorySurface.Visibility = _characters.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (_characters.Count == 0)
@@ -174,18 +175,23 @@ public sealed partial class MainWindow : Window
         if (container is null) return;
         if (_containerCountCharacterId != character.Id)
         {
+            _characterOccurrences.Clear();
+            foreach (var item in _containers)
+                _characterOccurrences[item.FileName] = _inventory.Read(character.Id, item).Occurrences;
             var selectedIndex = ContainerList.SelectedIndex;
             var counts = _containers.Select(item => new ContainerNavigationItem(item.FileName, Ui(item.Label),
-                _inventory.Read(character.Id, item).Occurrences.Count.ToString())).ToArray();
+                _characterOccurrences[item.FileName].Count.ToString())).ToArray();
             _containerCountCharacterId = character.Id;
             _updatingContainerList = true;
             ContainerList.ItemsSource = counts;
             ContainerList.SelectedIndex = selectedIndex;
             _updatingContainerList = false;
         }
-        var result = _inventory.Read(character.Id, container);
+        var occurrences = _characterOccurrences.GetValueOrDefault(container.FileName, []);
+        var result = new InventoryReadResult(occurrences);
         _activeOccurrences = result.Occurrences;
         _activeItems = _inventory.Aggregate(_activeOccurrences, _config.Language);
+        _searchItems = _inventory.Aggregate(_characterOccurrences.Values.SelectMany(x => x), _config.Language);
         PageSubtitle.Text = $"{character.DisplayName}, {Ui(container.Label)}";
         FilterActiveItems(InventorySearchBox.Text);
         if (result.Error is not null) SetStatus(result.Error, InfoBarSeverity.Error);
@@ -202,25 +208,29 @@ public sealed partial class MainWindow : Window
         var priceCells = new Dictionary<ushort, List<TextBlock>>();
         var server = _config.AuctionServer.Trim();
         var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var filtered = _activeItems.Where(item =>
+        var filtered = _searchItems.Where(item =>
         {
             var m = item.Metadata;
             var text = string.Join('\n', m.ItemId.ToString("X4"), m.Name, m.Attributes, m.Description, m.Type, m.Races, m.Level, m.Jobs, m.Remarks);
             return terms.All(term => text.Contains(term, StringComparison.CurrentCultureIgnoreCase));
         }).ToArray();
 
-        foreach (var item in filtered)
+        var rows = filtered.SelectMany(item => item.Occurrences
+            .GroupBy(occurrence => occurrence.ContainerFile)
+            .Select(group => (Item: item, ContainerFile: group.Key, Occurrences: group.ToArray())))
+            .OrderBy(row => row.Item.Metadata.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(row => _containers.ToList().FindIndex(container => container.FileName == row.ContainerFile))
+            .ToArray();
+        foreach (var resultRow in rows)
         {
+            var item = resultRow.Item;
             var m = item.Metadata;
             var row = new Grid
             {
                 ColumnDefinitions =
                 {
-                    new ColumnDefinition { Width = new GridLength(2.5, GridUnitType.Star) },
-                    new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) },
-                    new ColumnDefinition { Width = new GridLength(90) },
-                    new ColumnDefinition { Width = new GridLength(72) },
-                    new ColumnDefinition { Width = new GridLength(72) },
+                    new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) },
+                    new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) },
                     new ColumnDefinition { Width = new GridLength(168) }
                 },
                 ColumnSpacing = 12,
@@ -241,16 +251,20 @@ public sealed partial class MainWindow : Window
             };
             Grid.SetColumn(nameText, 1); namePanel.Children.Add(nameText);
             row.Children.Add(namePanel);
-            AddCell(row, UiMetadata(m.Type), 1, HorizontalAlignment.Left);
-            AddCell(row, m.Level, 2, HorizontalAlignment.Right);
-            AddCell(row, item.Count.ToString(), 3, HorizontalAlignment.Right);
-            AddCell(row, item.Occurrences.Count == 0 ? "" : (item.Occurrences[0].SlotIndex + 1).ToString(), 4, HorizontalAlignment.Right);
+            var containerLabel = _containers.FirstOrDefault(container => container.FileName == resultRow.ContainerFile)?.Label ?? resultRow.ContainerFile;
+            var containerCell = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            containerCell.Children.Add(new TextBlock { Text = Ui(containerLabel), FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis });
+            containerCell.Children.Add(new TextBlock { Text = $"{resultRow.Occurrences.Length} found",
+                FontSize = 10, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                TextTrimming = TextTrimming.CharacterEllipsis });
+            Grid.SetColumn(containerCell, 1); row.Children.Add(containerCell);
             var priceCell = new TextBlock
             {
                 Text = server.Length == 0 ? "-" : Ui("Loading"), FontSize = 11, TextWrapping = TextWrapping.NoWrap,
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left
             };
-            Grid.SetColumn(priceCell, 5);
+            Grid.SetColumn(priceCell, 2);
             row.Children.Add(priceCell);
             if (!priceCells.TryGetValue(m.ItemId, out var itemPriceCells)) priceCells[m.ItemId] = itemPriceCells = [];
             itemPriceCells.Add(priceCell);
@@ -285,13 +299,24 @@ public sealed partial class MainWindow : Window
         }
         ItemList.SelectedIndex = -1;
         UpdateItemDetails(null);
-        RecordCountText.Text = _japanese
-            ? query.Length == 0 ? $"{filtered.Length:N0} 個のアイテム, {_activeOccurrences.Count:N0} 件の記録" : $"{filtered.Length:N0} / {_activeItems.Count:N0} 個のアイテム"
-            : query.Length == 0 ? $"{filtered.Length:N0} items, {_activeOccurrences.Count:N0} records" : $"{filtered.Length:N0} of {_activeItems.Count:N0} items";
-        InventoryEmptyState.Visibility = filtered.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ItemList.Visibility = filtered.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        EmptyTitle.Text = Ui(_activeItems.Count == 0 ? "This inventory is empty" : "No matching items");
-        EmptyMessage.Text = Ui(_activeItems.Count == 0 ? "Choose another container or refresh this inventory." : "Try a different search or clear the search field.");
+        var totalFound = rows.Sum(row => row.Occurrences.Length);
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            SearchTotalText.Visibility = Visibility.Collapsed;
+            RecordCountText.Text = $"{filtered.Length:N0} items";
+        }
+        else
+        {
+            SearchTotalText.Text = filtered.Length == 1
+                ? $"Total {filtered[0].Metadata.Name} found: {totalFound:N0}"
+                : $"Total items matching ‘{query}’ found: {totalFound:N0}";
+            SearchTotalText.Visibility = Visibility.Visible;
+            RecordCountText.Text = $"{rows.Length:N0} container rows";
+        }
+        InventoryEmptyState.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ItemList.Visibility = rows.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        EmptyTitle.Text = Ui(_searchItems.Count == 0 ? "This inventory is empty" : "No matching items");
+        EmptyMessage.Text = Ui(_searchItems.Count == 0 ? "Choose another container or refresh this inventory." : "Try a different search or clear the search field.");
 
         if (server.Length == 0)
         {
@@ -663,6 +688,105 @@ public sealed partial class MainWindow : Window
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
         if (_inventory is null || CharacterList.SelectedItem is not CharacterInfo character) { SetStatus("Load a game folder and select a character first.", InfoBarSeverity.Warning); return; }
+        var allContainers = new CheckBox { Content = Ui("All containers"), IsChecked = true };
+        var allCharacters = new CheckBox { Content = Ui("All characters"), IsChecked = false };
+        var selectedContainer = new CheckBox
+        {
+            Content = $"Selected container ({Ui(_containers.ElementAtOrDefault(ContainerList.SelectedIndex)?.Label ?? "")})",
+            IsChecked = false
+        };
+        var selectionActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var selectAllButton = new Button { Content = Ui("Select all") };
+        var selectedCharacterButton = new Button { Content = Ui("Selected character only") };
+        selectionActions.Children.Add(selectAllButton);
+        selectionActions.Children.Add(selectedCharacterButton);
+        var characterChecks = _characters.Select(item => new CheckBox
+        {
+            Content = item.DisplayName,
+            Tag = item.Id,
+            IsChecked = item.Id == character.Id
+        }).ToArray();
+        var characterList = new StackPanel { Spacing = 3 };
+        foreach (var check in characterChecks) characterList.Children.Add(check);
+        var containerChecks = _containers.Select((item, index) => new CheckBox
+        {
+            Content = Ui(item.Label),
+            Tag = item.FileName,
+            IsChecked = selectedContainer.IsChecked == true ? index == ContainerList.SelectedIndex : true
+        }).ToArray();
+        var containerList = new StackPanel { Spacing = 3 };
+        foreach (var check in containerChecks) containerList.Children.Add(check);
+        allContainers.Checked += (_, _) => { foreach (var check in containerChecks) check.IsChecked = true; };
+        allContainers.Unchecked += (_, _) => { foreach (var check in containerChecks) check.IsChecked = false; };
+        allCharacters.Checked += (_, _) => { foreach (var check in characterChecks) check.IsChecked = true; };
+        allCharacters.Unchecked += (_, _) => { foreach (var check in characterChecks) check.IsChecked = false; };
+        selectAllButton.Click += (_, _) =>
+        {
+            allCharacters.IsChecked = true;
+            allContainers.IsChecked = true;
+        };
+        selectedCharacterButton.Click += (_, _) =>
+        {
+            allCharacters.IsChecked = false;
+            foreach (var check in characterChecks) check.IsChecked = (string?)check.Tag == character.Id;
+            allContainers.IsChecked = true;
+        };
+        var characterColumn = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = new GridLength(1, GridUnitType.Star) } }, RowSpacing = 8 };
+        characterColumn.Children.Add(new TextBlock { Text = Ui("Characters"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var characterScroll = new ScrollViewer
+        {
+            MaxHeight = 340, MinWidth = 250, Content = characterList,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            ZoomMode = ZoomMode.Disabled
+        };
+        Grid.SetRow(characterScroll, 1);
+        characterColumn.Children.Add(characterScroll);
+        var containerColumn = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = new GridLength(1, GridUnitType.Star) } }, RowSpacing = 8 };
+        containerColumn.Children.Add(new TextBlock { Text = Ui("Containers"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var containerScroll = new ScrollViewer
+        {
+            MaxHeight = 340, MinWidth = 250, Content = containerList,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            ZoomMode = ZoomMode.Disabled
+        };
+        Grid.SetRow(containerScroll, 1);
+        containerColumn.Children.Add(containerScroll);
+        var choicesGrid = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) } }, ColumnSpacing = 28 };
+        choicesGrid.Children.Add(characterColumn);
+        Grid.SetColumn(containerColumn, 1);
+        choicesGrid.Children.Add(containerColumn);
+        var scopePanel = new StackPanel { Spacing = 12 };
+        scopePanel.Children.Add(selectionActions);
+        scopePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { allCharacters, allContainers } });
+        scopePanel.Children.Add(selectedContainer);
+        scopePanel.Children.Add(new TextBlock
+        {
+            Text = Ui("Scroll each list to see more options."),
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        scopePanel.Children.Add(choicesGrid);
+        var dialog = new ContentDialog
+        {
+            Title = Ui("Export CSV"),
+            Content = scopePanel,
+            PrimaryButtonText = Ui("Continue"),
+            CloseButtonText = Ui("Cancel"),
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        var selectedCharacterIds = characterChecks.Where(check => check.IsChecked == true).Select(check => (string)check.Tag).ToHashSet(StringComparer.Ordinal);
+        var selectedContainerFiles = selectedContainer.IsChecked == true
+            ? new HashSet<string>(new[] { _containers[ContainerList.SelectedIndex].FileName }, StringComparer.OrdinalIgnoreCase)
+            : containerChecks.Where(check => check.IsChecked == true).Select(check => (string)check.Tag).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (selectedCharacterIds.Count == 0 || selectedContainerFiles.Count == 0)
+        {
+            SetStatus("Select at least one character and one container to export.", InfoBarSeverity.Warning);
+            return;
+        }
         var picker = new FileSavePicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary, SuggestedFileName = "FFXI-Inventory-Viewer-inventory" };
         picker.FileTypeChoices.Add("CSV file", [".csv"]);
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
@@ -670,9 +794,18 @@ public sealed partial class MainWindow : Window
         if (file is null) return;
         try
         {
-            var items = _inventory.Aggregate(_activeOccurrences, _config.Language);
-            var exportRows = new (CharacterInfo Character, IEnumerable<InventoryItem> Items)[] { (character, items) };
-            await CsvExporter.ExportAsync(file.Path, CsvExporter.Fields.Where(f => _config.GetExportField(f)), exportRows);
+            var exportRows = new List<(CharacterInfo Character, IEnumerable<InventoryItem> Items)>();
+            foreach (var exportCharacter in _characters.Where(item => selectedCharacterIds.Contains(item.Id)))
+            {
+                var occurrences = _containers.Where(container => selectedContainerFiles.Contains(container.FileName))
+                    .SelectMany(container => _inventory.Read(exportCharacter.Id, container).Occurrences).ToArray();
+                var perContainer = occurrences.GroupBy(occurrence => occurrence.ContainerFile)
+                    .SelectMany(group => _inventory.Aggregate(group, _config.Language));
+                exportRows.Add((exportCharacter, perContainer));
+            }
+            var containerLabels = _containers.ToDictionary(container => container.FileName, container => Ui(container.Label));
+            await CsvExporter.ExportAsync(file.Path, CsvExporter.Fields.Where(f => _config.GetExportField(f)), exportRows,
+                containerLabels: containerLabels);
             SetStatus($"Exported CSV to {file.Path}");
         }
         catch (Exception ex) { SetStatus($"Export failed: {ex.Message}", InfoBarSeverity.Error); }
