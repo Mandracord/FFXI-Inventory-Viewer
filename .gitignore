@@ -1,0 +1,9 @@
+.dotnet-cli
+.env
+*.md
+!README.md
+
+# Build and debug output
+**/bin/
+**/obj/
+/artifacts/

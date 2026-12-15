@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="FFXIInventoryViewer.App/FFXIInventoryViewer.App.csproj" />
+  <Project Path="FFXIInventoryViewer.Core/FFXIInventoryViewer.Core.csproj" />
+</Solution>
+
