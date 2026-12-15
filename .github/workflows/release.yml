@@ -50,8 +50,28 @@ jobs:
             --configuration Release --runtime win-x64 --self-contained true `
             --output $output `
             -p:Version=${{ steps.version.outputs.value }} `
-            -p:WindowsAppSDKSelfContained=true
+            -p:WindowsAppSDKSelfContained=true `
+            -p:OutputPath=artifacts/publish-stage/
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'FFXIInventoryViewer.App\artifacts\publish-stage'
+          $pri = Get-ChildItem -LiteralPath $stage -Filter 'FFXIInventoryViewer.App.pri' -File -Recurse | Select-Object -First 1
+          if (-not $pri) { throw "The generated app resource index was not found under: $stage" }
+          Copy-Item -LiteralPath $pri.FullName -Destination $output -Force
+
+          $exe = Join-Path $output 'FFXIInventoryViewer.App.exe'
+          $process = Start-Process -FilePath $exe -WorkingDirectory $output -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $process.Refresh()
+            if ($process.HasExited) { throw "Portable app exited during startup with code $($process.ExitCode)." }
+            if ($process.MainWindowHandle -eq 0) { throw 'Portable app did not create its main window.' }
+          } finally {
+            if (-not $process.HasExited) {
+              $process.CloseMainWindow() | Out-Null
+              if (-not $process.WaitForExit(5000)) { Stop-Process -Id $process.Id -Force }
+            }
+          }
+
           Compress-Archive -Path (Join-Path $output '*') `
             -DestinationPath ".\artifacts\FFXIInventoryViewer-${{ steps.version.outputs.value }}-win-x64-portable.zip" -Force
 
@@ -66,6 +86,33 @@ jobs:
             -d "Version=${{ steps.version.outputs.value }}" `
             -o $msiPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify MSI contains the launch files
+        shell: pwsh
+        run: |
+          $msiPath = Join-Path $env:GITHUB_WORKSPACE 'artifacts\FFXIInventoryViewer-${{ steps.version.outputs.value }}-win-x64.msi'
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $database = $installer.OpenDatabase($msiPath, 0)
+          $fileView = $database.OpenView('SELECT `FileName`, `Component_` FROM `File`')
+          $fileView.Execute()
+          $components = @{}
+          while ($record = $fileView.Fetch()) {
+            $parts = $record.StringData(1) -split '\|'
+            $longName = $parts[-1]
+            $components[$longName] = $record.StringData(2)
+          }
+          $fileView.Close()
+
+          foreach ($requiredFile in @('FFXIInventoryViewer.App.exe','FFXIInventoryViewer.App.pri')) {
+            if (-not $components.ContainsKey($requiredFile)) { throw "MSI does not contain $requiredFile." }
+            $featureView = $database.OpenView("SELECT `Feature_` FROM `FeatureComponents` WHERE `Component_`='$($components[$requiredFile])'")
+            $featureView.Execute()
+            $installed = $false
+            while ($featureRecord = $featureView.Fetch()) { if ($featureRecord.StringData(1) -eq 'Main') { $installed = $true } }
+            $featureView.Close()
+            if (-not $installed) { throw "MSI does not install $requiredFile through the Main feature." }
+          }
+          Write-Host 'MSI contains and installs the executable and WinUI resource index.'
 
       - name: Build Microsoft Store upload package
         shell: pwsh
@@ -94,7 +141,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: FFXIInventoryViewer-release
-          path: artifacts/FFXIInventoryViewer-*
+          path: |
+            artifacts/FFXIInventoryViewer-*-win-x64-portable.zip
+            artifacts/FFXIInventoryViewer-*-win-x64.msi
+            artifacts/FFXIInventoryViewer-*-store.msixupload
           if-no-files-found: error
 
   release:
@@ -134,4 +184,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           overwrite_files: true
-          files: release-assets/FFXIInventoryViewer-*
+          files: |
+            release-assets/FFXIInventoryViewer-*-win-x64-portable.zip
+            release-assets/FFXIInventoryViewer-*-win-x64.msi
+            release-assets/FFXIInventoryViewer-*-store.msixupload

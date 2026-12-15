@@ -6,5 +6,5 @@
 # Build and debug output
 **/bin/
 **/obj/
-/artifacts/
+**/artifacts/
 *.pfx
