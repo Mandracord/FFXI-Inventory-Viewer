@@ -14,9 +14,13 @@ public sealed partial class MainWindow : Window
     private sealed record ContainerNavigationItem(string FileName, string DisplayName, string ItemCount);
 
     private readonly AppConfiguration _config;
-    private readonly AuctionHouseClient _auctionHouse = new();
+    private readonly AuctionHouseClient _auctionHouse;
     private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private CancellationTokenSource? _priceLoadCts;
+    private Task? _priceLoadTask;
+    private string? _priceLoadScope;
+    private bool _priceLoadPending;
+    private Dictionary<ushort, List<TextBlock>> _visiblePriceCells = [];
     private string? _gamePath;
     private InventoryService? _inventory;
     private IReadOnlyList<CharacterInfo> _characters = [];
@@ -74,6 +78,7 @@ public sealed partial class MainWindow : Window
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
         Activated += MainWindow_Activated;
         _config = AppConfiguration.Load(GetConfigPath());
+        _auctionHouse = new AuctionHouseClient(Path.Combine(Path.GetDirectoryName(_config.FilePath)!, "auction-prices.json"));
         AuctionServerBox.SelectedIndex = -1;
         for (var index = 0; index < AuctionServerBox.Items.Count; index++)
         {
@@ -174,6 +179,7 @@ public sealed partial class MainWindow : Window
         if (_inventory is null || CharacterList.SelectedItem is not CharacterInfo character || ContainerList.SelectedItem is not ContainerNavigationItem selectedContainer) return;
         var container = _containers.FirstOrDefault(x => x.FileName == selectedContainer.FileName);
         if (container is null) return;
+        PageTitle.Text = Ui(container.Label);
         if (_containerCountCharacterId != character.Id)
         {
             _characterOccurrences.Clear();
@@ -203,13 +209,13 @@ public sealed partial class MainWindow : Window
 
     private void FilterActiveItems(string query)
     {
-        _priceLoadCts?.Cancel();
-        _priceLoadCts = null;
         ItemList.Items.Clear();
-        var priceCells = _searchItems.ToDictionary(item => item.Metadata.ItemId, _ => new List<TextBlock>());
+        var displayItems = string.IsNullOrWhiteSpace(query) ? _activeItems : _searchItems;
+        var priceCells = displayItems.ToDictionary(item => item.Metadata.ItemId, _ => new List<TextBlock>());
+        _visiblePriceCells = priceCells;
         var server = _config.AuctionServer.Trim();
         var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var filtered = _searchItems.Where(item =>
+        var filtered = displayItems.Where(item =>
         {
             var m = item.Metadata;
             var text = string.Join('\n', m.ItemId.ToString("X4"), m.Name, m.Attributes, m.Description, m.Type, m.Races, m.Level, m.Jobs, m.Remarks);
@@ -250,11 +256,18 @@ public sealed partial class MainWindow : Window
             var containerQuantity = GetItemQuantity(m, resultRow.Occurrences);
             var quantityCell = MakeCell(containerQuantity?.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) ?? "-", HorizontalAlignment.Right);
             row.Children.Add(quantityCell);
+            AuctionPrice? cachedPrice = null;
+            var hasCachedPrice = server.Length > 0 && _auctionHouse.TryGetCachedPrice(server, m.ItemId, out cachedPrice);
             var priceCell = new TextBlock
             {
-                Text = server.Length == 0 ? "-" : Ui("Loading"), FontSize = 11, TextWrapping = TextWrapping.NoWrap,
+                Text = server.Length == 0 ? "-" : hasCachedPrice
+                    ? cachedPrice is null ? "-" : $"{Ui("Single")} {FormatGil(cachedPrice.SingleMedianPrice)} gil\n{Ui("Stack")} {FormatGil(cachedPrice.StackMedianPrice)} gil"
+                    : Ui("Loading"), FontSize = 11, TextWrapping = TextWrapping.NoWrap,
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left
             };
+            if (hasCachedPrice)
+                ToolTipService.SetToolTip(priceCell, cachedPrice?.UpdatedAt is { } cachedUpdatedAt
+                    ? $"Updated {cachedUpdatedAt.ToLocalTime():g}" : cachedPrice is null ? Ui("Price unavailable") : "");
             row.Children.Add(priceCell);
             if (!priceCells.TryGetValue(m.ItemId, out var itemPriceCells)) priceCells[m.ItemId] = itemPriceCells = [];
             itemPriceCells.Add(priceCell);
@@ -306,22 +319,47 @@ public sealed partial class MainWindow : Window
         }
         InventoryEmptyState.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         ItemList.Visibility = rows.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        EmptyTitle.Text = Ui(_searchItems.Count == 0 ? "This inventory is empty" : "No matching items");
-        EmptyMessage.Text = Ui(_searchItems.Count == 0 ? "Choose another container or refresh this inventory." : "Try a different search or clear the search field.");
+        EmptyTitle.Text = Ui(displayItems.Count == 0 ? "This inventory is empty" : "No matching items");
+        EmptyMessage.Text = Ui(displayItems.Count == 0 ? "Choose another container or refresh this inventory." : "Try a different search or clear the search field.");
 
         if (server.Length == 0)
         {
+            _priceLoadCts?.Cancel();
+            _priceLoadCts = null;
+            _priceLoadTask = null;
+            _priceLoadScope = null;
+            _priceLoadPending = false;
             InventoryValueText.Text = "-";
             InventoryValueStatusText.Text = Ui("Select an AH server in Settings");
             foreach (var cell in priceCells.Values.SelectMany(cells => cells))
                 ToolTipService.SetToolTip(cell, Ui("Set an AH server in Settings"));
         }
-        else if (priceCells.Count > 0)
+        else if (_searchItems.Count > 0)
         {
-            InventoryValueText.Text = Ui("Loading…");
-            InventoryValueStatusText.Text = $"{priceCells.Count:N0} item types";
-            _priceLoadCts = new CancellationTokenSource();
-            _ = LoadAuctionPricesAsync(server, priceCells, _searchItems, _priceLoadCts.Token);
+            InventoryValueStatusText.Text = $"Updating value for {_searchItems.Count:N0} item types";
+            var characterId = (CharacterList.SelectedItem as CharacterInfo)?.Id ?? "";
+            var scope = $"{server.ToUpperInvariant()}|{characterId}|{_config.Language}";
+            if (!string.Equals(scope, _priceLoadScope, StringComparison.Ordinal))
+            {
+                _priceLoadCts?.Cancel();
+                _priceLoadPending = false;
+                _priceLoadTask = null;
+                _priceLoadScope = scope;
+            }
+            if (!_priceLoadPending && _priceLoadTask is null)
+            {
+                _priceLoadCts?.Dispose();
+                _priceLoadCts = new CancellationTokenSource();
+                var token = _priceLoadCts.Token;
+                var itemsToValue = _searchItems;
+                _priceLoadPending = true;
+                _dispatcherQueue.TryEnqueue(() =>
+                {
+                    if (token.IsCancellationRequested || scope != _priceLoadScope) return;
+                    _priceLoadPending = false;
+                    _priceLoadTask = Task.Run(() => LoadAuctionPricesAsync(server, characterId, itemsToValue, scope, token));
+                });
+            }
         }
         else
         {
@@ -416,15 +454,14 @@ public sealed partial class MainWindow : Window
         AuctionHouseButton.IsEnabled = m is not null && !string.IsNullOrWhiteSpace(_config.AuctionServer);
     }
 
-    private async Task LoadAuctionPricesAsync(string server, Dictionary<ushort, List<TextBlock>> priceCells,
-        IReadOnlyList<InventoryItem> valuationItems, CancellationToken cancellationToken)
+    private async Task LoadAuctionPricesAsync(string server, string characterId,
+        IReadOnlyList<InventoryItem> valuationItems, string priceLoadScope, CancellationToken cancellationToken)
     {
         var itemById = valuationItems.ToDictionary(item => item.Metadata.ItemId);
         var estimates = new System.Collections.Concurrent.ConcurrentDictionary<ushort, decimal>();
-        var completed = new System.Collections.Concurrent.ConcurrentDictionary<ushort, byte>();
         try
         {
-            await Parallel.ForEachAsync(priceCells,
+            await Parallel.ForEachAsync(itemById,
                 new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
                 async (entry, token) =>
                 {
@@ -455,25 +492,37 @@ public sealed partial class MainWindow : Window
                             var quantity = (int)occurrence.QuantityOrFlags;
                             if (quantity <= 0 || quantity > stackSize) return null;
                             if (quantity == stackSize && price.StackMedianPrice is { } stackPrice) return (decimal?)stackPrice;
-                            return price.SingleMedianPrice is { } unitPrice ? (decimal?)(unitPrice * (decimal)quantity) : null;
+                            return price.SingleMedianPrice is { } unitPrice ? (decimal?)(unitPrice * quantity) : null;
                         }).ToArray();
                         if (occurrenceValues.All(value => value.HasValue))
-                            estimates[entry.Key] = occurrenceValues.Sum(value => value!.Value);
+                        {
+                            var itemValue = occurrenceValues.Sum(value => value!.Value);
+                            estimates[entry.Key] = itemValue;
+                        }
                     }
-                    completed[entry.Key] = 0;
                     _dispatcherQueue.TryEnqueue(() =>
                     {
-                        if (token.IsCancellationRequested) return;
-                        foreach (var cell in entry.Value)
+                        if (priceLoadScope != _priceLoadScope || cancellationToken.IsCancellationRequested) return;
+                        if (_visiblePriceCells.TryGetValue(entry.Key, out var cells))
                         {
-                            cell.Text = value;
-                            ToolTipService.SetToolTip(cell, tooltip);
+                            foreach (var cell in cells)
+                            {
+                                cell.Text = value;
+                                ToolTipService.SetToolTip(cell, tooltip);
+                            }
                         }
-                        var total = estimates.Values.Sum();
-                        InventoryValueText.Text = $"{total.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)} gil";
-                        InventoryValueStatusText.Text = $"{estimates.Count:N0} of {valuationItems.Count:N0} item types valued";
                     });
                 });
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                var total = estimates.Values.Sum();
+                _dispatcherQueue.TryEnqueue(() =>
+                {
+                    if (cancellationToken.IsCancellationRequested || priceLoadScope != _priceLoadScope) return;
+                    InventoryValueText.Text = $"{total.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)} gil";
+                    InventoryValueStatusText.Text = $"{estimates.Count:N0} of {valuationItems.Count:N0} item types valued";
+                });
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
@@ -517,6 +566,9 @@ public sealed partial class MainWindow : Window
         => UpdateItemDetails((ItemList.SelectedItem as ListViewItem)?.Tag as InventoryItem);
     private void Refresh_Click(object sender, RoutedEventArgs e)
     {
+        _priceLoadCts?.Cancel();
+        _priceLoadTask = null;
+        _priceLoadScope = null;
         _containerCountCharacterId = null;
         LoadSelectedInventory();
     }

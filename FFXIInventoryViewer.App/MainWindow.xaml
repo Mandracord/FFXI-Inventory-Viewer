@@ -55,7 +55,7 @@
               RowDefinitions="Auto,Auto,*,Auto" RowSpacing="14">
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="16">
                 <StackPanel Spacing="3" VerticalAlignment="Center">
-                    <TextBlock Text="Inventory" FontSize="26" FontWeight="SemiBold" />
+                    <TextBlock x:Name="PageTitle" Text="Inventory" FontSize="26" FontWeight="SemiBold" />
                     <TextBlock x:Name="PageSubtitle" Text="Select a character to browse their items"
                                FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
@@ -66,7 +66,7 @@
                     <StackPanel Spacing="2" MinWidth="260">
                         <TextBlock Text="ESTIMATED AH VALUE" FontSize="10" FontWeight="SemiBold" CharacterSpacing="65"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <TextBlock x:Name="InventoryValueText" Text="Select an AH server" FontSize="20" FontWeight="SemiBold" />
+                        <TextBlock x:Name="InventoryValueText" Text="-" FontSize="20" FontWeight="SemiBold" />
                         <TextBlock x:Name="InventoryValueStatusText" Text="" FontSize="11"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
