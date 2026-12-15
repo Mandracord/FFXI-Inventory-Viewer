@@ -53,13 +53,25 @@
 
         <Grid x:Name="InventorySurface" Grid.Column="1" Padding="24,20,24,14"
               RowDefinitions="Auto,Auto,*,Auto" RowSpacing="14">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="16">
                 <StackPanel Spacing="3" VerticalAlignment="Center">
                     <TextBlock Text="Inventory" FontSize="26" FontWeight="SemiBold" />
                     <TextBlock x:Name="PageSubtitle" Text="Select a character to browse their items"
                                FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border Grid.Column="1" Padding="14,8" CornerRadius="10"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                        ToolTipService.ToolTip="Based on current AH median prices and recorded inventory quantities where available.">
+                    <StackPanel Spacing="2" MinWidth="260">
+                        <TextBlock Text="ESTIMATED AH VALUE" FontSize="10" FontWeight="SemiBold" CharacterSpacing="65"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="InventoryValueText" Text="Select an AH server" FontSize="20" FontWeight="SemiBold" />
+                        <TextBlock x:Name="InventoryValueStatusText" Text="" FontSize="11"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Border>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Button Click="Refresh_Click" ToolTipService.ToolTip="Refresh inventory">
                         <FontIcon Glyph="&#xE72C;" />
                     </Button>
@@ -169,19 +181,21 @@
                     </Grid>
                 </Border>
 
-                <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                <Border x:Name="InventoryTableBorder" Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10">
                     <Grid RowDefinitions="Auto,Auto,*">
                         <TextBlock x:Name="SearchTotalText" Margin="16,12,16,0" FontSize="14" FontWeight="SemiBold"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" />
-                        <Grid Grid.Row="1" Padding="16,12" ColumnDefinitions="2*,1.2*,168" ColumnSpacing="12">
-                            <TextBlock Text="ITEM" FontSize="11" FontWeight="SemiBold" CharacterSpacing="80" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Grid.Column="1" Text="CONTAINER" FontSize="11" FontWeight="SemiBold" CharacterSpacing="55" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Grid.Column="2" Text="AH PRICE" FontSize="11" FontWeight="SemiBold" CharacterSpacing="55" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        <Grid x:Name="InventoryColumnHeader" Grid.Row="1" Padding="16,12">
+                            <TextBlock x:Name="ItemHeader" Text="ITEM" FontSize="11" FontWeight="SemiBold" CharacterSpacing="80" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="ContainerHeader" Text="CONTAINER" FontSize="11" FontWeight="SemiBold" CharacterSpacing="55" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="QuantityHeader" Text="QTY" FontSize="11" FontWeight="SemiBold" CharacterSpacing="55" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
+                            <TextBlock x:Name="PriceHeader" Text="AH PRICE" FontSize="11" FontWeight="SemiBold" CharacterSpacing="55" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        ToolTipService.ToolTip="Single median and stack median in gil" />
                         </Grid>
                         <ListView x:Name="ItemList" Grid.Row="2" SelectionMode="Single" SelectionChanged="Item_SelectionChanged"
-                                  Background="Transparent" IsTabStop="True" />
+                                  Background="Transparent" IsTabStop="True"
+                                  HorizontalContentAlignment="Stretch" />
                         <StackPanel x:Name="InventoryEmptyState" Grid.Row="2" Visibility="Collapsed"
                                     HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" MaxWidth="340">
                             <FontIcon Glyph="&#xE721;" FontSize="24" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />

@@ -70,6 +70,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InventoryTableBorder.SizeChanged += (_, _) => UpdateInventoryColumnPositions();
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
         Activated += MainWindow_Activated;
         _config = AppConfiguration.Load(GetConfigPath());
@@ -205,7 +206,7 @@ public sealed partial class MainWindow : Window
         _priceLoadCts?.Cancel();
         _priceLoadCts = null;
         ItemList.Items.Clear();
-        var priceCells = new Dictionary<ushort, List<TextBlock>>();
+        var priceCells = _searchItems.ToDictionary(item => item.Metadata.ItemId, _ => new List<TextBlock>());
         var server = _config.AuctionServer.Trim();
         var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var filtered = _searchItems.Where(item =>
@@ -225,17 +226,7 @@ public sealed partial class MainWindow : Window
         {
             var item = resultRow.Item;
             var m = item.Metadata;
-            var row = new Grid
-            {
-                ColumnDefinitions =
-                {
-                    new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) },
-                    new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) },
-                    new ColumnDefinition { Width = new GridLength(168) }
-                },
-                ColumnSpacing = 12,
-                Padding = _config.CompactList ? new Thickness(16, 5, 16, 5) : new Thickness(16, 10, 16, 10)
-            };
+            var row = new Grid { Padding = _config.CompactList ? new Thickness(16, 5, 16, 5) : new Thickness(16, 10, 16, 10) };
             var icon = new Border
             {
                 Width = 34, Height = 34, CornerRadius = new CornerRadius(9),
@@ -255,16 +246,15 @@ public sealed partial class MainWindow : Window
             var containerCell = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             containerCell.Children.Add(new TextBlock { Text = Ui(containerLabel), FontSize = 12,
                 TextTrimming = TextTrimming.CharacterEllipsis });
-            containerCell.Children.Add(new TextBlock { Text = $"{resultRow.Occurrences.Length} found",
-                FontSize = 10, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-                TextTrimming = TextTrimming.CharacterEllipsis });
-            Grid.SetColumn(containerCell, 1); row.Children.Add(containerCell);
+            row.Children.Add(containerCell);
+            var containerQuantity = GetItemQuantity(m, resultRow.Occurrences);
+            var quantityCell = MakeCell(containerQuantity?.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) ?? "-", HorizontalAlignment.Right);
+            row.Children.Add(quantityCell);
             var priceCell = new TextBlock
             {
                 Text = server.Length == 0 ? "-" : Ui("Loading"), FontSize = 11, TextWrapping = TextWrapping.NoWrap,
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left
             };
-            Grid.SetColumn(priceCell, 2);
             row.Children.Add(priceCell);
             if (!priceCells.TryGetValue(m.ItemId, out var itemPriceCells)) priceCells[m.ItemId] = itemPriceCells = [];
             itemPriceCells.Add(priceCell);
@@ -295,6 +285,7 @@ public sealed partial class MainWindow : Window
             auctionAction.Click += (_, _) => OpenAuctionHouse(m.ItemId);
             menu.Items.Add(auctionAction);
             listItem.ContextFlyout = menu;
+            listItem.SizeChanged += (_, _) => UpdateInventoryColumnPositions();
             ItemList.Items.Add(listItem);
         }
         ItemList.SelectedIndex = -1;
@@ -320,24 +311,58 @@ public sealed partial class MainWindow : Window
 
         if (server.Length == 0)
         {
+            InventoryValueText.Text = "-";
+            InventoryValueStatusText.Text = Ui("Select an AH server in Settings");
             foreach (var cell in priceCells.Values.SelectMany(cells => cells))
                 ToolTipService.SetToolTip(cell, Ui("Set an AH server in Settings"));
         }
         else if (priceCells.Count > 0)
         {
+            InventoryValueText.Text = Ui("Loading…");
+            InventoryValueStatusText.Text = $"{priceCells.Count:N0} item types";
             _priceLoadCts = new CancellationTokenSource();
-            _ = LoadAuctionPricesAsync(server, priceCells, _priceLoadCts.Token);
+            _ = LoadAuctionPricesAsync(server, priceCells, _searchItems, _priceLoadCts.Token);
+        }
+        else
+        {
+            InventoryValueText.Text = "0 gil";
+            InventoryValueStatusText.Text = Ui("No items to value");
         }
     }
 
-    private static void AddCell(Grid row, string value, int column, HorizontalAlignment alignment)
+    private static TextBlock MakeCell(string value, HorizontalAlignment alignment) => new()
     {
-        var text = new TextBlock
+        Text = value, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis,
+        VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = alignment
+    };
+
+    private void UpdateInventoryColumnPositions()
+    {
+        var width = InventoryColumnHeader.ActualWidth;
+        if (width <= 0) return;
+        var contentWidth = Math.Max(0, width - 32);
+        Position(ItemHeader, 16, contentWidth * 0.25);
+        Position(ContainerHeader, 16 + contentWidth * 0.25, contentWidth * 0.25);
+        Position(QuantityHeader, 16 + contentWidth * 0.50, contentWidth * 0.25);
+        Position(PriceHeader, 16 + contentWidth * 0.75, contentWidth * 0.25);
+
+        foreach (var listItem in ItemList.Items.OfType<ListViewItem>())
         {
-            Text = value, FontSize = 12,
-            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = alignment
-        };
-        Grid.SetColumn(text, column); row.Children.Add(text);
+            if (listItem.Content is not Grid row || row.Children.Count < 4) continue;
+            row.Width = listItem.ActualWidth;
+            contentWidth = Math.Max(0, row.Width - 32);
+            if (row.Children[0] is FrameworkElement itemCell) Position(itemCell, 16, contentWidth * 0.25);
+            if (row.Children[1] is FrameworkElement containerCell) Position(containerCell, 16 + contentWidth * 0.25, contentWidth * 0.25);
+            if (row.Children[2] is FrameworkElement quantityCell) Position(quantityCell, 16 + contentWidth * 0.50, contentWidth * 0.25);
+            if (row.Children[3] is FrameworkElement priceCell) Position(priceCell, 16 + contentWidth * 0.75, contentWidth * 0.25);
+        }
+    }
+
+    private static void Position(FrameworkElement element, double left, double width)
+    {
+        element.HorizontalAlignment = HorizontalAlignment.Left;
+        element.Width = width;
+        element.Margin = new Thickness(left, element.Margin.Top, 0, element.Margin.Bottom);
     }
 
     private static string FamilyGlyph(string type) => type.StartsWith("Weapon", StringComparison.OrdinalIgnoreCase) ? "W"
@@ -391,8 +416,12 @@ public sealed partial class MainWindow : Window
         AuctionHouseButton.IsEnabled = m is not null && !string.IsNullOrWhiteSpace(_config.AuctionServer);
     }
 
-    private async Task LoadAuctionPricesAsync(string server, Dictionary<ushort, List<TextBlock>> priceCells, CancellationToken cancellationToken)
+    private async Task LoadAuctionPricesAsync(string server, Dictionary<ushort, List<TextBlock>> priceCells,
+        IReadOnlyList<InventoryItem> valuationItems, CancellationToken cancellationToken)
     {
+        var itemById = valuationItems.ToDictionary(item => item.Metadata.ItemId);
+        var estimates = new System.Collections.Concurrent.ConcurrentDictionary<ushort, decimal>();
+        var completed = new System.Collections.Concurrent.ConcurrentDictionary<ushort, byte>();
         try
         {
             await Parallel.ForEachAsync(priceCells,
@@ -416,6 +445,22 @@ public sealed partial class MainWindow : Window
                     var tooltip = price?.UpdatedAt is { } updatedAt
                         ? $"Updated {updatedAt.ToLocalTime():g}"
                         : price is null ? Ui("Price unavailable") : "";
+                    var item = itemById[entry.Key];
+                    if (price is not null)
+                    {
+                        var stackSize = GetStackSize(item.Metadata);
+                        var occurrenceValues = item.Occurrences.Select(occurrence =>
+                        {
+                            if (stackSize <= 1) return price.SingleMedianPrice is { } singlePrice ? (decimal?)singlePrice : null;
+                            var quantity = (int)occurrence.QuantityOrFlags;
+                            if (quantity <= 0 || quantity > stackSize) return null;
+                            if (quantity == stackSize && price.StackMedianPrice is { } stackPrice) return (decimal?)stackPrice;
+                            return price.SingleMedianPrice is { } unitPrice ? (decimal?)(unitPrice * (decimal)quantity) : null;
+                        }).ToArray();
+                        if (occurrenceValues.All(value => value.HasValue))
+                            estimates[entry.Key] = occurrenceValues.Sum(value => value!.Value);
+                    }
+                    completed[entry.Key] = 0;
                     _dispatcherQueue.TryEnqueue(() =>
                     {
                         if (token.IsCancellationRequested) return;
@@ -424,10 +469,36 @@ public sealed partial class MainWindow : Window
                             cell.Text = value;
                             ToolTipService.SetToolTip(cell, tooltip);
                         }
+                        var total = estimates.Values.Sum();
+                        InventoryValueText.Text = $"{total.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)} gil";
+                        InventoryValueStatusText.Text = $"{estimates.Count:N0} of {valuationItems.Count:N0} item types valued";
                     });
                 });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    private static int GetStackSize(ItemMetadata metadata)
+    {
+        foreach (var attribute in metadata.Attributes.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            if (attribute.StartsWith("Stack:", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(attribute.AsSpan("Stack:".Length).Trim(), out var size) && size > 1)
+                return size;
+        return 1;
+    }
+
+    private static int? GetItemQuantity(ItemMetadata metadata, IEnumerable<InventoryOccurrence> occurrences)
+    {
+        var stackSize = GetStackSize(metadata);
+        var slotQuantities = occurrences.Select(occurrence =>
+        {
+            if (stackSize <= 1) return (int?)1;
+            var quantity = (int)occurrence.QuantityOrFlags;
+            return quantity > 0 && quantity <= stackSize ? quantity : null;
+        }).ToArray();
+        return slotQuantities.All(quantity => quantity.HasValue)
+            ? slotQuantities.Sum(quantity => quantity!.Value)
+            : null;
     }
 
     private static string FormatGil(long? amount)
