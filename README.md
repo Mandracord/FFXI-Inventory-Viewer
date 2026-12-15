@@ -1,6 +1,10 @@
 # FFXI Inventory Viewer
 
-[![Release](https://github.com/Mandracord/FFXI-Inventory-Viewer/actions/workflows/release.yml/badge.svg)](https://github.com/Mandracord/FFXI-Inventory-Viewer/actions/workflows/release.yml) [![Windows release](https://github.com/Mandracord/FFXI-Inventory-Viewer/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/Mandracord/FFXI-Inventory-Viewer/actions/workflows/release.yml)
+![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/mandracord/FFXI-Inventory-Viewer/release.yml) ![GitHub License](https://img.shields.io/github/license/mandracord/FFXI-Inventory-Viewer) ![GitHub Release](https://img.shields.io/github/v/release/mandracord/FFXI-Inventory-Viewer) ![GitHub Repo stars](https://img.shields.io/github/stars/mandracord/FFXI-Inventory-Viewer)
+
+
+
+
 
 Examine Final Fantasy XI inventory data offline with a Windows desktop app.
 
