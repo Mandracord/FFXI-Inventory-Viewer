@@ -70,7 +70,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
         Activated += MainWindow_Activated;
-        _config = AppConfiguration.Load(Path.Combine(AppContext.BaseDirectory, "config.ini"));
+        _config = AppConfiguration.Load(GetConfigPath());
         AuctionServerBox.SelectedIndex = -1;
         for (var index = 0; index < AuctionServerBox.Items.Count; index++)
         {
@@ -96,6 +96,22 @@ public sealed partial class MainWindow : Window
             SetupMessage.Text = Ui("Check that PlayOnline and FFXI are installed, then restart FFXI Inventory Viewer.");
         }
         _initializing = false;
+    }
+
+    private static string GetConfigPath()
+    {
+        var configDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Mandracord",
+            "FFXI Inventory Viewer");
+        Directory.CreateDirectory(configDirectory);
+
+        var configPath = Path.Combine(configDirectory, "config.ini");
+        var legacyPath = Path.Combine(AppContext.BaseDirectory, "config.ini");
+        if (!File.Exists(configPath) && File.Exists(legacyPath))
+            File.Copy(legacyPath, configPath);
+
+        return configPath;
     }
 
     private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
