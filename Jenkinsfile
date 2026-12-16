@@ -2,5 +2,5 @@
 mandracord(
     repo: 'FFXI-Inventory-Viewer',
     kind: 'viewer',
-    live: false
+    live: true
 )
